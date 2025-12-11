@@ -1,0 +1,13 @@
+package fr.mnhn.collections.collection_chat.web.error;
+
+public enum ErrorCode {
+	FORBIDDEN,
+	INVALID_CSRF,
+	PROJECT_NOT_FOUND,
+	REQUIREMENT_NOT_FOUND,
+	SUBREQUIREMENT_NOT_FOUND,
+	USER_NOT_FOUND,
+	NOT_FOUND,
+	INVALID_DATA,
+	GEN_TECHNICAL;
+}

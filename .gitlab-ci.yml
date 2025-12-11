@@ -1,0 +1,158 @@
+variables:
+  PROJECT_CI: muse-chat
+  MAVEN_CLI_OPTS: "-s .m2/settings.xml --batch-mode"
+  MAVEN_OPTS: "-Dmaven.repo.local=.m2/repository"
+
+  # Instruct Testcontainers to use the daemon of DinD.
+  DOCKER_HOST: "tcp://docker:2375"
+  # Instruct Docker not to start over TLS.
+  DOCKER_TLS_CERTDIR: ""
+  # Improve performance with overlays.
+  DOCKER_DRIVER: overlay2
+  MUSE_VERSION: 1.0.1
+  APP_VERSION: ""
+  SONAR_TOKEN: sqp_96261ab625397276a0f66ea1feef13325a07e526
+
+stages:
+  - prepare
+  - build
+  - test
+  - sonar-test
+  - docker-publish
+  - deploy
+
+cache:
+  paths:
+    - .m2/repository
+  key: "$CI_BUILD_REF_NAME"
+
+before_script:
+  - export MAVEN_OPTS="-Dmaven.repo.local=.m2/repository"
+  - chmod +x mvnw
+
+prepare_variables:
+  stage: prepare
+  script:
+    - |
+      if [[ "$CI_COMMIT_REF_SLUG" == "main" ]]; then
+        echo "MUSE_REGISTRY_TAG=prod" >> $CI_JOB_VAR.env
+      elif [[ "$CI_COMMIT_REF_SLUG" == "develop" ]]; then
+        echo "MUSE_REGISTRY_TAG=dev" >> $CI_JOB_VAR.env
+      elif [[ "$CI_COMMIT_REF_SLUG" == "staging" ]]; then
+        echo "MUSE_REGISTRY_TAG=rc" >> $CI_JOB_VAR.env
+      fi
+  artifacts:
+    reports:
+      dotenv: "$CI_JOB_VAR.env"
+  only:
+    - develop
+    - staging
+    - main
+
+# DinD service is required for Testcontainers
+services:
+  - name: docker:dind
+    # explicitly disable tls to avoid docker startup interruption
+    command: ["--tls=false"]
+
+default:
+  image: maven:3.9-eclipse-temurin-21-alpine
+
+test-verify:
+  stage: test
+  image: maven:3.9.6-eclipse-temurin-21
+  services:
+    - name: redis:7
+      alias: redis
+  variables:
+    REDIS_HOST: redis
+    REDIS_PORT: 6379
+    REDIS_DB: 0
+    REDIS_PWD: ""  # If no password is needed
+    REDIS_USR: ""  # If no username is needed
+    AUTH_SERVER: "https://test"
+    AUTH_APP_REALM: "test"
+    COLLECTION_API_BASE_URL: "http://monapi"
+    COLLECTION_API_KEY: "M0NaP1K3y"
+  script:
+    - export APP_VERSION="verify"
+    - echo "Testing..."
+    - ./mvnw $MAVEN_CLI_OPTS -Drevision=$APP_VERSION clean verify -f ./pom.xml
+  artifacts:
+    when: always
+    reports:
+      junit:
+        - target/surefire-reports/TEST-*.xml
+        - target/failsafe-reports/TEST-*.xml
+    paths:
+      - target/surefire-reports/
+      - target/failsafe-reports/
+      - target/site/jacoco/
+
+build:
+  stage: build
+  script:
+    - echo "Compiling the code..."
+    # Alternative : we can directly use JIB plugin with docker-mnhn profile (define in settings.xml)
+    # - mvn -Pmnhn $MAVEN_CLI_OPTS clean package com.google.cloud.tools:jib-maven-plugin:3.4:build -Djib.to.image=$MUSEAPI_IMAGE:$MUSEAPI_TAG-$CI_COMMIT_SHORT_SHA -Djib.from.image=eclipse-temurin:21-jre-alpine
+    - ./mvnw $MAVEN_CLI_OPTS -Drevision=$MUSE_REGISTRY_TAG clean install -DskipTests -f ./pom.xml
+  artifacts:
+    paths:
+      - target/
+  only:
+    - develop
+    - staging
+    - main
+
+sonar-test:
+  stage: sonar-test
+  variables:
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"  # Defines the location of the analysis task cache
+    GIT_DEPTH: "0"  # Tells git to fetch all the branches of the project, required by the analysis task
+  cache:
+    key: "${CI_JOB_NAME}"
+    paths:
+      - .sonar/cache
+  needs:
+    - job: build
+      artifacts: true
+    - job: test-verify
+      artifacts: true
+  script:
+    - ./mvnw sonar:sonar   -Dsonar.projectKey=muse-backend-chat   -Dsonar.projectName=$PROJECT_CI   -Dsonar.host.url=https://dinsi-sonarqube.mnhn.fr   -Dsonar.token=$SONAR_TOKEN
+  allow_failure: true
+  dependencies:
+    - build
+    - test-verify
+  only:
+    - develop
+
+docker-publish:
+  stage: docker-publish
+  script:
+    - export APP_VERSION="${MUSE_REGISTRY_TAG}-${CI_COMMIT_SHORT_SHA}"
+    - ./mvnw $MAVEN_CLI_OPTS -Drevision=$APP_VERSION clean deploy -DskipTests -f ./pom.xml
+  only:
+    - develop
+    - staging
+    - main
+
+update_chart_values:
+  stage: deploy
+  image: debian:latest
+  variables:
+    CHART_NAME: backend-chat-muse
+  before_script:
+    - apt-get update && apt-get install -y git
+  script:
+    - git clone https://oauth2:${MUSE_DEPLOY_REPO_TOKEN}@${MUSE_DEPLOY_REPO_URL}
+    - cd ${MUSE_DEPLOY_REPO_PATH}/${CHART_NAME}
+    - sed -i -E "s|(tag:\s*).*|\1${MUSE_REGISTRY_TAG}-${CI_COMMIT_SHORT_SHA}|" values-${MUSE_REGISTRY_TAG}.yaml
+    - git config user.name "CD"
+    - git config user.email "cd@no-reply.git.mnhn.fr"
+    - git commit -am "Update image version to ${MUSE_REGISTRY_TAG}-${CI_COMMIT_SHORT_SHA}"
+    - git push origin main
+  only:
+    - develop
+    - staging
+    - main

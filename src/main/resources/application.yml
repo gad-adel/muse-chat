@@ -1,0 +1,58 @@
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${AUTH_SERVER:authServer}/realms/${AUTH_APP_REALM:authRealm}
+  data:
+    redis:
+      database: ${REDIS_DB:0}
+      host: ${REDIS_HOST:redis}
+      port: ${REDIS_PORT:6379}
+      username: ${REDIS_USR:}
+      password: ${REDIS_PWD:}
+      # Commented because launch sentinel mode since spring-data-redis 3.5.3 and lettuce 6.6.0
+      # To override on servers and challenge to next upgrade
+#      sentinel:
+#        master: ${REDIS_SENTINEL_MASTER:}
+#        nodes: ${REDIS_SENTINEL_NODES:} # Sentinel service in Kubernetes
+springdoc:
+  swagger-ui:
+    try-it-out-enabled: false
+    supported-submit-methods: [ ]
+management:
+  endpoints:
+    web:
+      exposure:
+        include: [ "prometheus", "health", "info" ]
+    access:
+      default: none
+  endpoint:
+    health:
+      access: read_only
+    prometheus:
+      access: read_only
+    info:
+      access: read_only
+  info:
+    git:
+      enabled: true
+    env:
+      enabled: true
+# Actuator : personalize the return of "info"
+info:
+  app:
+    version: 'sprint 35'
+api-collection:
+  api-key: ${COLLECTION_API_KEY:M0nAp1K3y}
+  base-url: ${COLLECTION_API_BASE_URL:monUrl}
+task:
+  send-email-notification:
+    cron: ${TASK_SEND_EMAIL_NOTIFICATION_CRON:0 0/1 * * * ?} # every minute
+    interval: 3 # in minutes
+logging:
+  level:
+    root: ${LOG_LEVEL:info}
+    sun.rmi: info
+    jdk.event.security: info
+    javax.management.remote.rmi: info
